@@ -1,0 +1,140 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Official Password Pusher image
+    # (pglombardo/pwpush on Docker Hub, the
+    # project's own image), version-pinned to
+    # the 2.20.1 tag for amd64 and arm64
+    # (verified from the registry index), not
+    # latest. The image is bundled unmodified.
+    # Password Pusher shares secrets through
+    # expiring links (passwords, text, files
+    # and URLs) with view limits and audit
+    # logs, all served from this one HTTP port
+    # in a single container. No external
+    # database is used: the embedded SQLite
+    # database lives in the TOS data folder.
+    # Password Pusher is Apache-2.0; the
+    # Password Pusher name and logo are
+    # trademarks of Apnotic, LLC (see the
+    # .lang, disclosed in all 26 languages).
+    image: pglombardo/pwpush:2.20.1
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # The TOS data folder is mounted at
+    # /opt/PasswordPusher/storage, the image's
+    # own data path: it holds the SQLite
+    # database (db/production.sqlite3:
+    # pushes, users, settings and password
+    # hashes), uploaded files and the
+    # generated encryption keys (see below).
+    # An empty folder is safe: first start
+    # creates the database and shows the
+    # first-run admin setup (verified live).
+    # Keep the folder private: it holds all
+    # secrets and the keys that decrypt them.
+    # Deleting the app data folder deletes
+    # all of it.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/opt/PasswordPusher/storage
+    # HTTP port only (5100 inside the
+    # container, Password Pusher's own Puma
+    # port): the web UI, secret links, login
+    # and admin are all served from this one
+    # port. The image also exposes 80/443 for
+    # its optional Thruster proxy, which is
+    # not used here and not published.
+    ports:
+      - "18244:5100"
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      # Generated secret links must use plain
+      # HTTP, matching this package's single
+      # published port; the upstream default
+      # is https, which would produce links
+      # that do not work on the LAN.
+      - PWP__HOST_PROTOCOL=http
+    # user: "0:0" is DELIBERATE and required
+    # for first start: the wrapper below must
+    # generate the encryption keys in the TOS
+    # data folder and chown that folder to
+    # the pwpusher user (a TOS data folder
+    # created root-owned would otherwise be
+    # unwritable for the server); it then
+    # drops privileges with su and the server
+    # itself runs as the unprivileged
+    # pwpusher user (uid 1000). This
+    # root-start reason is disclosed in the
+    # .lang and in the listing Remarks.
+    user: "0:0"
+    # No credential or key is packaged. The
+    # upstream defaults are never used: this
+    # wrapper generates a random
+    # PWPUSH_MASTER_KEY (database encryption
+    # key; the upstream built-in default key
+    # is known) and a random SECRET_KEY_BASE
+    # (session key) on first start, saves
+    # them in the TOS data folder as
+    # master-key.txt and secret-key-base.txt
+    # (mode 600), exports them on every
+    # start, chowns the data folder to
+    # pwpusher, and only then execs the
+    # upstream entrypoint as that user. On
+    # first start the app shows a first-run
+    # setup page: create the admin account
+    # with the boot code printed in the
+    # container logs (see the .lang,
+    # disclosed in all 26 languages).
+    # Anonymous secret-link creation and
+    # sign-ups are enabled by default, as
+    # upstream ships them; the admin can
+    # restrict them in the admin settings.
+    # Password Pusher sends no data to any
+    # external API or telemetry service in
+    # this configuration; mail is only sent
+    # if the admin configures an SMTP server.
+    # Everything runs over plain HTTP without
+    # encryption -- trusted LAN only, never
+    # expose it to the internet (see the
+    # .lang).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        mkdir -p /opt/PasswordPusher/storage/db
+        if [ ! -s /opt/PasswordPusher/storage/master-key.txt ]; then
+          head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /opt/PasswordPusher/storage/master-key.txt
+          chmod 600 /opt/PasswordPusher/storage/master-key.txt
+        fi
+        if [ ! -s /opt/PasswordPusher/storage/secret-key-base.txt ]; then
+          head -c 64 /dev/urandom | od -An -tx1 | tr -d ' \n' > /opt/PasswordPusher/storage/secret-key-base.txt
+          chmod 600 /opt/PasswordPusher/storage/secret-key-base.txt
+        fi
+        PWPUSH_MASTER_KEY=$(cat /opt/PasswordPusher/storage/master-key.txt)
+        SECRET_KEY_BASE=$(cat /opt/PasswordPusher/storage/secret-key-base.txt)
+        export PWPUSH_MASTER_KEY SECRET_KEY_BASE
+        chown -R 1000:1000 /opt/PasswordPusher/storage
+        exec su -m -s /bin/sh pwpusher -c 'exec /usr/local/bin/docker-entrypoint'
+    healthcheck:
+      # HTTP probe of the app root with the
+      # image's own wget: / redirects to the
+      # first-run setup or the home page and
+      # wget follows it to a 200 once the
+      # server is up. Proxy variables are
+      # unset first so the probe always goes
+      # directly to loopback. Verified live
+      # from a sidecar: exit 0 against the
+      # running server, exit 1 against a
+      # wrong port.
+      test: ["CMD-SHELL", "unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY; wget -q -O /dev/null http://127.0.0.1:5100/"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 18244
+    protocol: http
